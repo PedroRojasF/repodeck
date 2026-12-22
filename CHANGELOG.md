@@ -13,5 +13,5 @@ Initial open-source release of **RepoDeck**.
 - Custom geometric vector icon set (`src/icons.rs`) and multi-resolution `assets/icon.ico`.
 - Live async Git control (`git status`, `git diff --stat`, `git push`, `git pull`, `git init`) with embedded output console and double-submit protection.
 - Interactive `NEXT.md` checklists, inline `repodeck.toml` notes, and one-click triage (`Mute`, `Track`, `Hide`).
-- Multi-root configuration (`roots = [...]`), configurable `editor` and `terminal`, and `repodeck` CLI (`scan [--json]`, `init`, `autostart on|off`, `config`).
+- Multi-root configuration (`roots = [...]`), native first-run Windows folder picker (`Choose folder…`), configurable `editor` and `terminal`, and `repodeck` CLI (`scan [--json]`, `init`, `shortcut [on|off]`, `autostart on|off`, `config`).
 - Windows reduced-motion (`SPI_GETCLIENTAREAANIMATION`), AccessKit widget metadata, focus rings, and GitHub Actions CI + release packaging workflows.

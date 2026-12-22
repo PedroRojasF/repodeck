@@ -11,6 +11,7 @@ repodeck — mission control for your local repositories
 USAGE
   repodeck scan [--json]     Scan workspaces and print project status
   repodeck init [DIR]        Generate repodeck.toml from existing folders
+  repodeck shortcut [on|off] Add or remove the Windows Start Menu shortcut
   repodeck autostart on|off  Toggle launching repodeck-tray at Windows sign-in
   repodeck config            Print the path to repodeck.toml
 
@@ -23,6 +24,7 @@ fn main() -> ExitCode {
     let result = match cmd {
         "scan" => cmd_scan(args.iter().any(|a| a == "--json")),
         "init" => cmd_init(args.get(1).map(String::as_str)),
+        "shortcut" => cmd_shortcut(args.get(1).map(String::as_str)),
         "autostart" => cmd_autostart(args.get(1).map(String::as_str)),
         "config" => {
             println!("{}", config::config_path().display());
@@ -95,6 +97,56 @@ fn cmd_init(root: Option<&str>) -> Result<(), String> {
     let (path, n) = init::create(&root)?;
     println!("Created {} with {n} projects.", path.display());
     Ok(())
+}
+
+fn cmd_shortcut(mode: Option<&str>) -> Result<(), String> {
+    let appdata = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
+    let lnk = std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\RepoDeck.lnk");
+    match mode.unwrap_or("on") {
+        "on" => {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("repodeck-tray.exe");
+            if !exe.exists() {
+                return Err(format!("could not find {}", exe.display()));
+            }
+            let dir = exe.parent().ok_or("could not determine executable directory")?;
+            let icon = [dir.join("assets/icon.ico"), dir.join("../../assets/icon.ico")]
+                .into_iter()
+                .find(|p| p.exists());
+            let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
+            let mut ps = format!(
+                "$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut('{}'); \
+                 $s.TargetPath='{}'; $s.WorkingDirectory='{}'; \
+                 $s.Description='RepoDeck - Mission control for your local repositories'; ",
+                esc(&lnk),
+                esc(&exe),
+                esc(dir)
+            );
+            if let Some(ico) = icon {
+                ps.push_str(&format!("$s.IconLocation='{},0'; ", esc(&ico)));
+            }
+            ps.push_str("$s.Save()");
+            let out = Command::new("powershell")
+                .args(["-NoProfile", "-Command", &ps])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() {
+                println!("Start Menu shortcut created: {}", lnk.display());
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        }
+        "off" => {
+            if lnk.exists() {
+                std::fs::remove_file(&lnk).map_err(|e| e.to_string())?;
+                println!("Start Menu shortcut removed.");
+            } else {
+                println!("No Start Menu shortcut found.");
+            }
+            Ok(())
+        }
+        _ => Err("usage: repodeck shortcut [on|off]".into()),
+    }
 }
 
 fn cmd_autostart(mode: Option<&str>) -> Result<(), String> {

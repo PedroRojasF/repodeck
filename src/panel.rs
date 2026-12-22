@@ -389,6 +389,7 @@ pub fn run() {
                 cmd_busy: false,
                 cmd_rx: None,
                 cmd_output: None,
+                pick_rx: None,
                 toast: None,
             };
             app.ensure_selection();
@@ -533,6 +534,7 @@ struct Panel {
     cmd_busy: bool,
     cmd_rx: Option<Receiver<CmdMessage>>,
     cmd_output: Option<CmdOutput>,
+    pick_rx: Option<Receiver<Result<Option<String>, String>>>,
     toast: Option<Toast>,
 }
 
@@ -582,13 +584,31 @@ impl Panel {
                 self.rescan();
             }
         }
+        if let Some(rx) = &self.pick_rx
+            && let Ok(res) = rx.try_recv()
+        {
+            self.pick_rx = None;
+            match res {
+                Ok(Some(dir)) => match config::set_root(&dir) {
+                    Ok(()) => {
+                        self.reload_config();
+                        self.set_toast(format!("Watching {dir}"), true);
+                        self.rescan();
+                    }
+                    Err(e) => self.set_toast(e, false),
+                },
+                Ok(None) => {}
+                Err(e) => self.set_toast(e, false),
+            }
+        }
         let minimized = ctx.input(|i| i.viewport().minimized) == Some(true);
         let is_scanning = self.scanning.load(Ordering::Relaxed);
+        let picking = self.pick_rx.is_some();
         let every = if minimized {
             RELOAD
         } else if is_scanning && self.animations {
             Duration::from_millis(33)
-        } else if is_scanning || self.cmd_busy {
+        } else if is_scanning || self.cmd_busy || picking {
             Duration::from_millis(250)
         } else {
             RELOAD
@@ -630,6 +650,17 @@ impl Panel {
                 let _ = std::fs::write(config::snapshot_path(), json);
             }
             flag.store(false, Ordering::Relaxed);
+        });
+    }
+
+    fn pick_root_folder(&mut self) {
+        if self.pick_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pick_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(ops::pick_folder());
         });
     }
 
@@ -1179,34 +1210,41 @@ impl Panel {
         let mut clicked_name = None;
         let mut clear_filters = false;
         let mut trigger_rescan = false;
-        let roots_preview = self.cfg.all_roots().join(", ");
+        let mut trigger_pick = false;
+        let roots = self.cfg.all_roots();
+        let roots_preview = if roots.is_empty() { "No folder configured yet".to_string() } else { roots.join(", ") };
         egui::ScrollArea::vertical().id_salt("left-list").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             if self.snapshot.projects.is_empty() {
                 ui.add_space(16.0);
-                card(ui, pal, "No repositories found", |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("Watching: {roots_preview}"))
-                            .font(FontId::new(12.0, mono()))
-                            .color(pal.ink2),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("Point `root` or `roots` in repodeck.toml to your projects folder, then rescan.")
+                card(
+                    ui,
+                    pal,
+                    if roots.is_empty() { "Choose your projects folder" } else { "No repositories found" },
+                    |ui| {
+                        ui.label(
+                            egui::RichText::new(if roots.is_empty() {
+                                "Pick the folder where you keep your repositories so RepoDeck can watch them.".to_string()
+                            } else {
+                                format!("Watching: {roots_preview}")
+                            })
                             .font(FontId::new(12.5, ui_font()))
-                            .color(pal.ink3),
-                    );
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if icon_label_btn(ui, pal, Icon::Sliders, "Configure", BtnStyle::Primary, "Open repodeck.toml") {
-                            let _ = ops::open_file(&config::config_path());
-                        }
-                        if icon_label_btn(ui, pal, Icon::Refresh(0.0), "Rescan", BtnStyle::Secondary, "Rescan folders now") {
-                            trigger_rescan = true;
-                        }
-                    });
-                });
+                            .color(pal.ink2),
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                            if icon_label_btn(ui, pal, Icon::Folder, "Choose folder…", BtnStyle::Primary, "Select your projects root folder") {
+                                trigger_pick = true;
+                            }
+                            if !roots.is_empty()
+                                && icon_label_btn(ui, pal, Icon::Refresh(0.0), "Rescan", BtnStyle::Secondary, "Rescan folders now")
+                            {
+                                trigger_rescan = true;
+                            }
+                        });
+                    },
+                );
             } else if projects.is_empty() {
                 ui.add_space(16.0);
                 card(ui, pal, "No matching repositories", |ui| {
@@ -1231,6 +1269,9 @@ impl Panel {
         if clear_filters {
             self.search.clear();
             self.filter = Filter::All;
+        }
+        if trigger_pick {
+            self.pick_root_folder();
         }
         if trigger_rescan {
             self.rescan();
@@ -1338,40 +1379,55 @@ impl Panel {
         }
 
         let Some(sel_name) = self.selected.clone() else {
-            let roots_preview = self.cfg.all_roots().join(", ");
+            let roots = self.cfg.all_roots();
             let mut do_rescan = false;
+            let mut do_pick = false;
             ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(60.0);
                     ui.label(
-                        egui::RichText::new(if self.snapshot.projects.is_empty() {
+                        egui::RichText::new(if roots.is_empty() {
+                            "Welcome to RepoDeck"
+                        } else if self.snapshot.projects.is_empty() {
                             "No repositories detected yet"
                         } else {
                             "Select a repository to inspect and take action"
                         })
-                        .font(FontId::new(16.0, ui_semi()))
+                        .font(FontId::new(18.0, display()))
                         .color(pal.ink),
                     );
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new(format!("Watching: {roots_preview}"))
-                            .font(FontId::new(12.5, mono()))
-                            .color(pal.ink3),
+                        egui::RichText::new(if roots.is_empty() {
+                            "Select the folder containing your local projects to get started.".to_string()
+                        } else {
+                            format!("Watching: {}", roots.join(", "))
+                        })
+                        .font(FontId::new(12.5, if roots.is_empty() { ui_font() } else { mono() }))
+                        .color(pal.ink3),
                     );
                     if self.snapshot.projects.is_empty() {
-                        ui.add_space(14.0);
+                        ui.add_space(16.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            if icon_label_btn(ui, pal, Icon::Sliders, "Open repodeck.toml", BtnStyle::Primary, "Configure watched folders") {
+                            if icon_label_btn(ui, pal, Icon::Folder, "Choose folder…", BtnStyle::Primary, "Select your projects root folder") {
+                                do_pick = true;
+                            }
+                            if icon_label_btn(ui, pal, Icon::Sliders, "Open repodeck.toml", BtnStyle::Secondary, "Edit configuration file") {
                                 let _ = ops::open_file(&config::config_path());
                             }
-                            if icon_label_btn(ui, pal, Icon::Refresh(0.0), "Rescan", BtnStyle::Secondary, "Scan folders again") {
+                            if !roots.is_empty()
+                                && icon_label_btn(ui, pal, Icon::Refresh(0.0), "Rescan", BtnStyle::Secondary, "Scan folders again")
+                            {
                                 do_rescan = true;
                             }
                         });
                     }
                 });
             });
+            if do_pick {
+                self.pick_root_folder();
+            }
             if do_rescan {
                 self.rescan();
             }
@@ -1834,8 +1890,17 @@ impl Panel {
             let _ = ops::open_file(&config::config_path());
         }
 
+        let pick_r = icon_win_btn(
+            ui,
+            pal,
+            WinBtn { left: cfg_r.rect.left() - 34.0, cy: r.center().y, icon: Icon::Folder, active: false, danger_hover: false, tip: "Change watched root folder…" },
+        );
+        if pick_r.clicked() {
+            self.pick_root_folder();
+        }
+
         let hint = "↑↓ navigate  ·  Ctrl+F search  ·  Esc close";
-        ui.painter().text(Pos2::new(cfg_r.rect.left() - 14.0, r.center().y), Align2::RIGHT_CENTER, hint, FontId::new(12.0, ui_font()), pal.ink3);
+        ui.painter().text(Pos2::new(pick_r.rect.left() - 14.0, r.center().y), Align2::RIGHT_CENTER, hint, FontId::new(12.0, ui_font()), pal.ink3);
     }
 }
 

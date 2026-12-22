@@ -40,6 +40,8 @@ and unbacked-up repositories in a prioritized queue, and lets you act on them di
 
 1. Download `repodeck-v0.1.0-windows-x86_64.zip` from [GitHub Releases](https://github.com/PedroRojasF/repodeck/releases).
 2. Extract it anywhere and double-click `repodeck-tray.exe` (or `launch.bat`).
+3. On first run, if your projects live outside `~/projects` / `~/code` / `~/dev`, click **Choose folder…** to pick your root directory.
+4. *(Optional)* Run `.\repodeck.exe shortcut` to add **RepoDeck** to Windows Start Menu / Search, and `.\repodeck.exe autostart on` to launch quietly on sign-in.
 
 > **Windows SmartScreen note:** Release binaries are not yet Authenticode-signed, so Windows may
 > show a SmartScreen prompt on first launch (*More info → Run anyway*). You can verify the archive
@@ -64,6 +66,7 @@ cargo build --release
 repodeck scan              # Print status table to stdout
 repodeck scan --json       # Print structured JSON snapshot
 repodeck init [DIR]        # Generate repodeck.toml from existing folders
+repodeck shortcut [on|off] # Add or remove RepoDeck in Windows Start Menu / Search
 repodeck autostart on|off  # Launch repodeck-tray silently on Windows sign-in
 repodeck config            # Print path to repodeck.toml
 ```

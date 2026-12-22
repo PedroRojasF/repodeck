@@ -123,6 +123,36 @@ pub fn open_file(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Could not open {}: {e}", path.display()))
 }
 
+/// Opens the native Windows folder picker dialog without flashing a console window.
+pub fn pick_folder() -> Result<Option<String>, String> {
+    const SCRIPT: &str = "\
+Add-Type -AssemblyName System.Windows.Forms; \
+$d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+$d.Description = 'Select your projects root folder for RepoDeck'; \
+$d.UseDescriptionForTitle = $true; \
+$d.ShowNewFolderButton = $false; \
+if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { \
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+    Write-Output $d.SelectedPath \
+}";
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", SCRIPT])
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Could not open folder picker: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { "Folder picker failed".to_string() } else { err });
+    }
+    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if chosen.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(chosen.replace('\\', "/")))
+    }
+}
+
 /// Runs a git subcommand without flashing a console window and returns stdout/stderr.
 pub fn run_git(path: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")

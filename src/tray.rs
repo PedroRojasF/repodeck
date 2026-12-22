@@ -43,7 +43,10 @@ pub fn run(background: bool) {
     // Load triggers automatic migration from legacy config if present.
     let _ = Config::load();
     if !config::config_path().exists() {
-        let _ = init::create(&Config::default().root);
+        let default_root = Config::default().root;
+        if !default_root.is_empty() {
+            let _ = init::create(&default_root);
+        }
     }
 
     let main_thread = unsafe { GetCurrentThreadId() };

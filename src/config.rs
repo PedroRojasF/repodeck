@@ -44,15 +44,15 @@ pub struct Config {
 fn detect_default_root() -> String {
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         let base = PathBuf::from(&home);
-        for candidate in ["projects", "Projects", "code", "Code", "dev", "src"] {
+        for candidate in ["projects", "Projects", "code", "Code", "dev", "src", "repos", "workspace"] {
             let p = base.join(candidate);
             if p.is_dir() {
                 return p.to_string_lossy().replace('\\', "/");
             }
         }
-        return base.to_string_lossy().replace('\\', "/");
     }
-    ".".to_string()
+    // Never scan the raw user home directory (Desktop/Documents/Downloads/Pictures).
+    String::new()
 }
 
 impl Default for Config {
@@ -84,14 +84,14 @@ impl Config {
         toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// Returns every configured root folder (`roots` when set, otherwise `[root]`).
+    /// Returns every configured root folder (`roots` when set, otherwise `[root]` if non-empty).
     pub fn all_roots(&self) -> Vec<String> {
         if !self.roots.is_empty() {
-            self.roots.clone()
+            self.roots.iter().filter(|r| !r.trim().is_empty()).cloned().collect()
         } else if !self.root.trim().is_empty() {
             vec![self.root.clone()]
         } else {
-            vec![detect_default_root()]
+            Vec::new()
         }
     }
 
@@ -190,6 +190,52 @@ pub fn upsert_project_field(name: &str, key: &str, value: Option<&str>) -> Resul
 /// Registers a project in `repodeck.toml` so it is no longer counted as unlisted.
 pub fn ensure_project_listed(name: &str) -> Result<(), String> {
     upsert_project_field(name, "", None)
+}
+
+/// Sets the primary `root` folder in `repodeck.toml` (creating the starter file if missing).
+pub fn set_root(dir: &str) -> Result<(), String> {
+    maybe_migrate_legacy_config();
+    let clean = dir.trim().replace('\\', "/");
+    if clean.is_empty() {
+        return Err("Folder path cannot be empty".to_string());
+    }
+    let path = config_path();
+    if !path.exists() {
+        crate::init::create(&clean).map(|_| ())?;
+        return Ok(());
+    }
+    let content = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let updated = apply_root_field(&content, &clean);
+    let _: Config = toml::from_str(&updated).map_err(|e| format!("Invalid TOML after edit: {e}"))?;
+    std::fs::write(&path, updated).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn apply_root_field(content: &str, dir: &str) -> String {
+    let eol = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = content.lines().map(ToString::to_string).collect();
+    let new_line = format!("root = {}", quote_toml_string(dir));
+    let mut replaced = false;
+    let mut first_section = lines.len();
+    for (i, line) in lines.iter_mut().enumerate() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            first_section = i;
+            break;
+        }
+        if !t.starts_with('#') && t.split_once('=').is_some_and(|(k, _)| k.trim() == "root") {
+            *line = new_line.clone();
+            replaced = true;
+            break;
+        }
+    }
+    if !replaced {
+        lines.insert(first_section.min(lines.len()), new_line);
+    }
+    let mut out = lines.join(eol);
+    if !out.ends_with(eol) {
+        out.push_str(eol);
+    }
+    out
 }
 
 fn escape_toml_key(s: &str) -> String {
@@ -310,5 +356,18 @@ mod tests {
         let c: Config = toml::from_str("roots = [\"D:/work\", \"D:/oss\"]\neditor = \"cursor\"\n").unwrap();
         assert_eq!(c.all_roots(), vec!["D:/work", "D:/oss"]);
         assert_eq!(c.editor_label(), "Cursor");
+    }
+
+    #[test]
+    fn updates_root_preserving_comments() {
+        let base = "# RepoDeck\nroot = \"\"\nactive_days = 14\n\n[projects.\"a\"]\n";
+        let updated = apply_root_field(base, "C:/Users/dev/code");
+        let parsed: Config = toml::from_str(&updated).unwrap();
+        assert_eq!(parsed.root, "C:/Users/dev/code");
+        assert!(updated.contains("# RepoDeck"));
+        assert!(updated.contains("active_days = 14"));
+
+        let empty: Config = toml::from_str("root = \"\"\n").unwrap();
+        assert!(empty.all_roots().is_empty());
     }
 }
